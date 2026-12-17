@@ -5,6 +5,7 @@ from sklearn.preprocessing import MinMaxScaler
 from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import train_test_split
+from sklearn.metrics import roc_auc_score, recall_score, f1_score, accuracy_score
 
 # ==============================================================================
 # KONFIGURASI HALAMAN
@@ -16,7 +17,6 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-# Custom CSS untuk mempercantik tampilan kartu & tipografi
 st.markdown("""
 <style>
     .main-header {
@@ -26,16 +26,8 @@ st.markdown("""
         color: white;
         margin-bottom: 1.5rem;
     }
-    .main-header h1 {
-        margin: 0;
-        font-size: 1.8rem;
-        font-weight: 700;
-    }
-    .main-header p {
-        margin: 0.4rem 0 0 0;
-        font-size: 0.95rem;
-        opacity: 0.9;
-    }
+    .main-header h1 { margin: 0; font-size: 1.8rem; font-weight: 700; }
+    .main-header p { margin: 0.4rem 0 0 0; font-size: 0.95rem; opacity: 0.9; }
     .rec-card {
         background-color: #1E293B;
         border: 1px solid #334155;
@@ -44,24 +36,9 @@ st.markdown("""
         padding: 1rem;
         text-align: center;
     }
-    .rec-rank {
-        font-size: 0.8rem;
-        font-weight: 700;
-        color: #60A5FA;
-        text-transform: uppercase;
-        letter-spacing: 0.5px;
-    }
-    .rec-title {
-        font-size: 1.25rem;
-        font-weight: 700;
-        color: #F8FAFC;
-        margin: 0.3rem 0;
-    }
-    .rec-prob {
-        font-size: 1.8rem;
-        font-weight: 800;
-        color: #34D399;
-    }
+    .rec-rank { font-size: 0.8rem; font-weight: 700; color: #60A5FA; text-transform: uppercase; letter-spacing: 0.5px; }
+    .rec-title { font-size: 1.25rem; font-weight: 700; color: #F8FAFC; margin: 0.3rem 0; }
+    .rec-prob { font-size: 1.8rem; font-weight: 800; color: #34D399; }
     .rec-lift {
         display: inline-block;
         background-color: rgba(52, 211, 153, 0.15);
@@ -82,12 +59,13 @@ TARGET_PRODUCTS = [
 ]
 
 # ==============================================================================
-# PIPELINE PREPROCESSING & MODELLING
+# PIPELINE PREPROCESSING, MODELLING & EVALUATION
 # ==============================================================================
-@st.cache_resource(show_spinner="Menyiapkan model Multi-Target...")
+@st.cache_resource(show_spinner="Menyiapkan model Multi-Target & menghitung metrik evaluasi...")
 def load_and_train_models():
     df_raw = pd.read_csv("Market_Basket_Optimisation.csv", header=None)
     
+    # Cleaning: strip, lowercase, dan hapus duplikat dalam 1 keranjang
     transactions = []
     for _, row in df_raw.iterrows():
         items = set()
@@ -97,53 +75,88 @@ def load_and_train_models():
                 items.add(cleaned)
         transactions.append(list(items))
     
+    # One-Hot Encoding
     all_unique_items = sorted(list(set(item for t in transactions for item in t)))
     encoded_rows = [{item: (1 if item in t else 0) for item in all_unique_items} for t in transactions]
     df_encoded = pd.DataFrame(encoded_rows)
     
+    # Filter minimum support >= 1% (menyisakan 75 produk utama)
     min_support_count = int(np.ceil(0.01 * len(df_encoded)))
     item_counts = df_encoded.sum()
     frequent_items = item_counts[item_counts >= min_support_count].index.tolist()
     df_filtered = df_encoded[frequent_items].copy()
     
+    # Feature Engineering & Min-Max Normalization
     df_filtered["jumlah_item_keranjang"] = df_filtered.sum(axis=1)
     scaler = MinMaxScaler()
     df_filtered["jumlah_item_norm"] = scaler.fit_transform(df_filtered[["jumlah_item_keranjang"]])
     
     baseline_prob = (df_filtered[frequent_items].sum() / len(df_filtered)).to_dict()
-    train_df, _ = train_test_split(df_filtered, test_size=0.20, random_state=42)
+    train_df, test_df = train_test_split(df_filtered, test_size=0.20, random_state=42)
     
     valid_targets = [t for t in TARGET_PRODUCTS if t in frequent_items]
     feature_cols = frequent_items + ["jumlah_item_norm"]
     
-    models_lr = {}
-    models_rf = {}
+    models_lr, models_rf = {}, {}
+    eval_lr, eval_rf = [], []
     
     for target in valid_targets:
         X_train = train_df[feature_cols].copy()
         X_train[target] = 0
         y_train = train_df[target]
         
+        X_test = test_df[feature_cols].copy()
+        X_test[target] = 0
+        y_test = test_df[target]
+        
+        # 1. Logistic Regression (Balanced)
         lr = LogisticRegression(class_weight="balanced", max_iter=1000, random_state=42)
         lr.fit(X_train, y_train)
         models_lr[target] = lr
         
+        y_prob_lr = lr.predict_proba(X_test)[:, 1]
+        y_pred_lr = lr.predict(X_test)
+        eval_lr.append({
+            "Produk Target": target.title(),
+            "ROC-AUC": round(roc_auc_score(y_test, y_prob_lr), 3),
+            "Recall": round(recall_score(y_test, y_pred_lr, zero_division=0), 3),
+            "F1-Score": round(f1_score(y_test, y_pred_lr, zero_division=0), 3),
+            "Accuracy": round(accuracy_score(y_test, y_pred_lr), 3)
+        })
+        
+        # 2. Random Forest (Balanced)
         rf = RandomForestClassifier(
             n_estimators=100, max_depth=8, class_weight="balanced", random_state=42, n_jobs=-1
         )
         rf.fit(X_train, y_train)
         models_rf[target] = rf
         
-    return frequent_items, valid_targets, scaler, baseline_prob, models_lr, models_rf
+        y_prob_rf = rf.predict_proba(X_test)[:, 1]
+        y_pred_rf = rf.predict(X_test)
+        eval_rf.append({
+            "Produk Target": target.title(),
+            "ROC-AUC": round(roc_auc_score(y_test, y_prob_rf), 3),
+            "Recall": round(recall_score(y_test, y_pred_rf, zero_division=0), 3),
+            "F1-Score": round(f1_score(y_test, y_pred_rf, zero_division=0), 3),
+            "Accuracy": round(accuracy_score(y_test, y_pred_rf), 3)
+        })
+        
+    return (
+        frequent_items, valid_targets, scaler, baseline_prob,
+        models_lr, models_rf, pd.DataFrame(eval_lr), pd.DataFrame(eval_rf)
+    )
 
 try:
-    frequent_items, valid_targets, scaler, baseline_prob, models_lr, models_rf = load_and_train_models()
+    (
+        frequent_items, valid_targets, scaler, baseline_prob,
+        models_lr, models_rf, df_eval_lr, df_eval_rf
+    ) = load_and_train_models()
 except FileNotFoundError:
-    st.error("❌ File `Market_Basket_Optimisation.csv` tidak ditemukan di folder yang sama dengan `app.py`.")
+    st.error("❌ File `Market_Basket_Optimisation.csv` tidak ditemukan.")
     st.stop()
 
 # ==============================================================================
-# HEADER BANNER
+# HEADER & SIDEBAR
 # ==============================================================================
 st.markdown("""
 <div class="main-header">
@@ -152,9 +165,6 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
-# ==============================================================================
-# SIDEBAR PENGATURAN
-# ==============================================================================
 with st.sidebar:
     st.header("⚙️ Konfigurasi Model")
     algo_choice = st.radio(
@@ -180,11 +190,10 @@ with st.sidebar:
     st.markdown("### 📖 Panduan Metrik")
     st.info(
         "**1. Kecenderungan (%):**\n"
-        "Probabilitas pelanggan akan membeli produk tersebut berdasarkan isi keranjang saat ini.\n\n"
+        "Probabilitas pelanggan akan membeli produk tersebut berdasarkan isi keranjang.\n\n"
         "**2. Lift Ratio (x):**\n"
-        "Rasio kenaikan peluang dibanding rata-rata normal. Nilai **> 1.0x** menandakan asosiasi positif yang kuat."
+        "Rasio kenaikan peluang dibanding rata-rata normal (**> 1.0x** = asosiasi positif)."
     )
-    st.caption("Dataset: Market Basket Optimisation (75 Produk Utama | 15 Target Unggulan)")
 
 # ==============================================================================
 # KONTEN UTAMA
@@ -224,7 +233,6 @@ with col_input:
         st.rerun()
 
     st.divider()
-    # Tampilan Struk Mini
     with st.container(border=True):
         st.markdown("#### 🧾 Ringkasan Struk Kasir")
         if len(selected_basket) == 0:
@@ -237,11 +245,14 @@ with col_input:
 with col_output:
     st.subheader("2️⃣ Rekomendasi Produk Tambahan")
     
+    is_lr = "Logistic" in algo_choice
+    active_models = models_lr if is_lr else models_rf
+    active_eval_df = df_eval_lr if is_lr else df_eval_rf
+    
     if len(selected_basket) == 0:
         st.warning(
             "⚠️ **Keranjang masih kosong!**\n\n"
-            "Sesuai aturan validasi sistem, silakan pilih **minimal 1 barang** di panel sebelah kiri "
-            "untuk menjalankan prediksi rekomendasi."
+            "Silakan pilih **minimal 1 barang** di panel sebelah kiri untuk menjalankan prediksi."
         )
     else:
         input_dict = {item: (1 if item in selected_basket else 0) for item in frequent_items}
@@ -251,8 +262,6 @@ with col_output:
         
         feature_cols = frequent_items + ["jumlah_item_norm"]
         X_input = pd.DataFrame([input_dict])[feature_cols]
-        
-        active_models = models_lr if "Logistic" in algo_choice else models_rf
         
         results = []
         for target in valid_targets:
@@ -296,22 +305,37 @@ with col_output:
                     """, unsafe_allow_html=True)
             
             st.markdown("")
-            tab_chart, tab_table = st.tabs(["📊 Grafik Lift Ratio Kandidat", "📋 Tabel Detail Lengkap"])
+            tab_chart, tab_table, tab_eval = st.tabs([
+                "📊 Grafik Lift Ratio",
+                "📋 Tabel Detail Rekomendasi",
+                "🎯 Performa Model (Evaluasi)"
+            ])
             
             with tab_chart:
                 chart_data = df_res.head(10).set_index("Produk Rekomendasi")[["Lift Ratio"]]
                 st.bar_chart(chart_data, color="#3B82F6")
-                st.caption("Menampilkan 10 produk target dengan rasio kenaikan peluang (Lift) tertinggi.")
+                st.caption("10 produk target dengan rasio kenaikan peluang (Lift) tertinggi.")
                 
             with tab_table:
                 st.dataframe(df_res, width="stretch", hide_index=True)
+                
+            with tab_eval:
+                st.markdown(f"**Evaluasi {algo_choice} pada 20% Data Uji (1.501 Transaksi):**")
+                e1, e2, e3, e4 = st.columns(4)
+                e1.metric("Rata-rata ROC-AUC", f"{active_eval_df['ROC-AUC'].mean():.3f}")
+                e2.metric("Rata-rata Recall", f"{active_eval_df['Recall'].mean():.3f}")
+                e3.metric("Rata-rata F1-Score", f"{active_eval_df['F1-Score'].mean():.3f}")
+                e4.metric("Rata-rata Accuracy", f"{active_eval_df['Accuracy'].mean():.3f}")
+                st.dataframe(active_eval_df, width="stretch", hide_index=True)
                 
         else:
             if specific_target in selected_basket:
                 st.info(f"ℹ️ **{specific_target.title()}** sudah ada di dalam keranjang pelanggan.")
             else:
                 target_row = df_res[df_res["Produk Rekomendasi"] == specific_target.title()].iloc[0]
-                m1, m2, m3 = st.columns(3)
-                m1.metric("Produk Target", target_row["Produk Rekomendasi"])
-                m2.metric("Skor Kecenderungan", f"{target_row['Skor Kecenderungan (%)']}%")
-                m3.metric("Lift Ratio", f"{target_row['Lift Ratio']}x", delta=target_row["Keterangan"])
+                eval_row = active_eval_df[active_eval_df["Produk Target"] == specific_target.title()].iloc[0]
+                m1, m2, m3, m4 = st.columns(4)
+                m1.metric("Skor Kecenderungan", f"{target_row['Skor Kecenderungan (%)']}%")
+                m2.metric("Lift Ratio", f"{target_row['Lift Ratio']}x", delta=target_row["Keterangan"])
+                m3.metric("ROC-AUC / Recall", f"{eval_row['ROC-AUC']} / {eval_row['Recall']}")
+                m4.metric("F1 / Accuracy", f"{eval_row['F1-Score']} / {eval_row['Accuracy']}")

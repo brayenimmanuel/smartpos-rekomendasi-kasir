@@ -1,7 +1,6 @@
 import streamlit as st
 import pandas as pd
 import numpy as np
-from sklearn.preprocessing import MinMaxScaler
 from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import train_test_split
@@ -86,16 +85,11 @@ def load_and_train_models():
     frequent_items = item_counts[item_counts >= min_support_count].index.tolist()
     df_filtered = df_encoded[frequent_items].copy()
     
-    # Feature Engineering & Min-Max Normalization
-    df_filtered["jumlah_item_keranjang"] = df_filtered.sum(axis=1)
-    scaler = MinMaxScaler()
-    df_filtered["jumlah_item_norm"] = scaler.fit_transform(df_filtered[["jumlah_item_keranjang"]])
-    
     baseline_prob = (df_filtered[frequent_items].sum() / len(df_filtered)).to_dict()
     train_df, test_df = train_test_split(df_filtered, test_size=0.20, random_state=42)
     
     valid_targets = [t for t in TARGET_PRODUCTS if t in frequent_items]
-    feature_cols = frequent_items + ["jumlah_item_norm"]
+    feature_cols = frequent_items
     
     models_lr, models_rf = {}, {}
     eval_lr, eval_rf = [], []
@@ -142,13 +136,13 @@ def load_and_train_models():
         })
         
     return (
-        frequent_items, valid_targets, scaler, baseline_prob,
+        frequent_items, valid_targets, baseline_prob,
         models_lr, models_rf, pd.DataFrame(eval_lr), pd.DataFrame(eval_rf)
     )
 
 try:
     (
-        frequent_items, valid_targets, scaler, baseline_prob,
+        frequent_items, valid_targets, baseline_prob,
         models_lr, models_rf, df_eval_lr, df_eval_rf
     ) = load_and_train_models()
 except FileNotFoundError:
@@ -255,12 +249,10 @@ with col_output:
             "Silakan pilih **minimal 1 barang** di panel sebelah kiri untuk menjalankan prediksi."
         )
     else:
-        input_dict = {item: (1 if item in selected_basket else 0) for item in frequent_items}
         total_items = len(selected_basket)
-        norm_count = scaler.transform(pd.DataFrame({"jumlah_item_keranjang": [total_items]}))[0][0]
-        input_dict["jumlah_item_norm"] = norm_count
+        input_dict = {item: (1 if item in selected_basket else 0) for item in frequent_items}
         
-        feature_cols = frequent_items + ["jumlah_item_norm"]
+        feature_cols = frequent_items
         X_input = pd.DataFrame([input_dict])[feature_cols]
         
         results = []
